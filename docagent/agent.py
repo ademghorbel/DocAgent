@@ -30,6 +30,12 @@ ViDoRe (61.7 vs 71.7). v3 targets those two:
   is not lost;
 - neighbouring pages: when a page has useful facts, the page before and after it are read too (up to
   NEIGHBOURS extra pages per round). Tables and procedures often continue on the next page.
+
+v3 on 184 questions: 59.2%, and 62.0% without the neighbouring pages, so they are off by default (they
+broke 5 answers and fixed none). Reading the misses showed another problem: with no notes at all the agent
+replied "Not answerable" without looking at a page (41 questions, 26 of them answerable, 0 right). v4:
+- no notes after the last round: answer from the top page images, as B3 does (DOCAGENT_IMAGE_FALLBACK=0
+  = off).
 Each change has a switch (DOCAGENT_RERANK="", DOCAGENT_NEIGHBOURS=0, DOCAGENT_VERIFY=0,
 DOCAGENT_VISUAL_WEIGHT=0) so an ablation run can measure what each part brings.
 """
@@ -49,14 +55,16 @@ MAX_ROUNDS = 2             # round 2 only happens when the verifier asks for mor
 PAGE_TEXT_CHARS = 2500     # text layer passed alongside each page image
 ANSWER_IMAGES = _env("DOCAGENT_ANSWER_IMAGES", CFG.direct_vlm_pages, int)   # page images at the answer step (B3's budget)
 VISUAL_WEIGHT = _env("DOCAGENT_VISUAL_WEIGHT", 2.0, float)                  # ColQwen's weight in the fusion, text = 1
+ANSWER_TOKENS = {"HowTo": 448}   # step lists are longer than the default limit
 RRF_K = 60                 # standard reciprocal-rank-fusion constant
 RERANK_DEPTH = 20          # fused pages re-scored by the cross-encoder
-NEIGHBOURS = _env("DOCAGENT_NEIGHBOURS", 2, int)   # extra adjacent pages read per round (0 = off)
+NEIGHBOURS = _env("DOCAGENT_NEIGHBOURS", 0, int)   # extra adjacent pages read per round (0 = off)
+IMAGE_FALLBACK = _env("DOCAGENT_IMAGE_FALLBACK", "1") == "1"   # no notes: answer from the top page images
 VERIFY = _env("DOCAGENT_VERIFY", "1") == "1"       # 0 = answer once, no verifier, no second round
 # Name written to predictions.jsonl. A rerun skips (system, question) pairs that already have an
 # answer, so a changed agent needs a new name (v1 rows stay "DA_agent", v2 "DA_agent_v2").
-# Ablation runs set DOCAGENT_SYSTEM_NAME, e.g. "DA_v3_no_rerank".
-SYSTEM_NAME = _env("DOCAGENT_SYSTEM_NAME", "DA_agent_v3")
+# Ablation runs set DOCAGENT_SYSTEM_NAME, e.g. "DA_v4_no_verify".
+SYSTEM_NAME = _env("DOCAGENT_SYSTEM_NAME", "DA_agent_v4")
 
 READ_PROMPT = """Question: {question}
 
@@ -100,7 +108,7 @@ class AgentState(TypedDict, total=False):
     round: int
     answer: str
     cited: list[tuple[str, int]]
-    verdict: str                       # supported | missing | no_evidence
+    verdict: str                       # supported | missing | no_evidence | from_images
     raw: str
     trace: list[str]                   # one line per step, for the demo and error analysis
     latency_s: float
@@ -134,7 +142,7 @@ class DocAgent:
                  pages_per_round: int = PAGES_PER_ROUND, max_rounds: int = MAX_ROUNDS, depth: int = 20,
                  answer_images: int = ANSWER_IMAGES, visual_weight: float = VISUAL_WEIGHT,
                  compare_devices: bool = False, reranker=None, neighbours: int = NEIGHBOURS,
-                 verify: bool = VERIFY):
+                 verify: bool = VERIFY, image_fallback: bool = IMAGE_FALLBACK):
         if text_index is None and visual_index is None:
             raise ValueError("DocAgent needs at least one retriever")
         self.store, self.vlm = store, vlm
@@ -143,6 +151,7 @@ class DocAgent:
         self.answer_images, self.visual_weight = answer_images, visual_weight
         self.compare_devices = compare_devices
         self.reranker, self.neighbours, self.verify_on = reranker, neighbours, verify
+        self.image_fallback = image_fallback
         self.graph = self._build_graph()
 
     # ---------- helpers ----------
@@ -234,7 +243,9 @@ class DocAgent:
 
     def answer(self, state: AgentState) -> AgentState:
         q = state["question"]
-        if not state["notes"]:
+        last_round = state.get("round", 0) >= self.max_rounds or not self.verify_on
+        fallback = not state["notes"] and self.image_fallback and last_round and bool(state["read"])
+        if not state["notes"] and not fallback:
             state.update(answer=UNANSWERABLE, cited=[], raw="", verdict="no_evidence")
             state["trace"].append("no page had relevant facts")
             return state
@@ -243,7 +254,9 @@ class DocAgent:
         # The extra pages cover a reader that wrongly said NONE, and let the model compare pages.
         best = ([k for k in state["read"] if k in state["notes"]]
                 + [k for k in state["read"] if k not in state["notes"]])[: self.answer_images]
-        context = f"Notes taken while reading the pages:\n{notes}"
+        context = f"Notes taken while reading the pages:\n{notes}" if notes else ""
+        if fallback:
+            state["trace"].append(f"no page had relevant facts: answering from {len(best)} page image(s)")
         docs = list(dict.fromkeys(k[0] for k in state["notes"]))
         if self.compare_devices and not q.doc_ids and len(docs) > 1:
             from .catalog import device_name
@@ -251,7 +264,8 @@ class DocAgent:
         prompt = answer_prompt(q.question, q.answer_format, context)
         while True:   # on out-of-memory, halve the images and retry (4 -> 2 -> 1), as the baselines do
             try:
-                raw = self._gen(state, prompt, images=[(page_label(*k), self._image(k)) for k in best])
+                raw = self._gen(state, prompt, images=[(page_label(*k), self._image(k)) for k in best],
+                                max_new_tokens=ANSWER_TOKENS.get(q.answer_format, CFG.max_new_tokens))
                 break
             except Exception as e:  # noqa: BLE001
                 if "out of memory" not in str(e).lower() or len(best) <= 1:
@@ -262,6 +276,8 @@ class DocAgent:
         ans, cited = parse_reply(raw)
         state.update(answer=ans, cited=cited, raw=raw)
         state["trace"].append(f"answer: {ans[:80]}")
+        if fallback:    # no notes to check the answer against
+            state["verdict"] = "no_evidence" if ans.strip().lower().startswith(UNANSWERABLE.lower()) else "from_images"
         return state
 
     def verify(self, state: AgentState) -> AgentState:
@@ -272,7 +288,7 @@ class DocAgent:
             state["follow_up"] = state["question"].question
             state["verdict"] = "missing"
             return state
-        if state.get("verdict") == "no_evidence":
+        if state.get("verdict") in ("no_evidence", "from_images"):
             return state
         notes = "\n\n".join(f"{page_label(*k)}\n{v}" for k, v in state["notes"].items())
         reply = self._gen(state, VERIFY_PROMPT.format(question=state["question"].question,

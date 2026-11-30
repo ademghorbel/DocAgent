@@ -94,16 +94,32 @@ def test_agent_reads_pages_one_by_one_and_answers(store):  # noqa: F811
     answer_call = next(c for c in vlm.calls if c[0] == "answer")
     # the page with useful notes comes first, then the other pages read, all shown together
     assert answer_call[1][0] == "[pump_A.pdf p.2]" and len(answer_call[1]) == 3
-    assert row["system"] == "DA_agent_v3" and any("verify: supported" in t for t in row["trace"])
+    assert row["system"] == "DA_agent_v4" and any("verify: supported" in t for t in row["trace"])
 
 
 def test_agent_says_not_answerable_when_no_page_helps(store):  # noqa: F811
     vlm = ScriptedVLM({})   # every page: NONE
-    agent = DocAgent(store, vlm, TextIndex.build(store, HashEmbedder()), None, pages_per_round=2)
+    agent = DocAgent(store, vlm, TextIndex.build(store, HashEmbedder()), None, pages_per_round=2,
+                     image_fallback=False)
     row = run_agent(Q, agent)
     assert row["prediction"] == UNANSWERABLE and row["verdict"] == "no_evidence"
     assert row["rounds"] == 2 and row["pages_used"] == 3   # looked further once; blank p.3 has no text to find
     assert not any(c[0] == "answer" for c in vlm.calls)
+
+
+def test_no_notes_answers_from_page_images_after_the_last_round(store):  # noqa: F811
+    for verify, rounds in ((True, 2), (False, 1)):
+        vlm = ScriptedVLM({}, answer="Answer: Discharge pressure too high\nPages: [pump_A.pdf p.2]")
+        agent = DocAgent(store, vlm, TextIndex.build(store, HashEmbedder()), None, pages_per_round=2,
+                         verify=verify, image_fallback=True)
+        row = run_agent(Q, agent)
+        assert row["prediction"] == "Discharge pressure too high" and row["verdict"] == "from_images"
+        assert row["rounds"] == rounds and "verify" not in [c[0] for c in vlm.calls]
+        answers = [labels for kind, labels in vlm.calls if kind == "answer"]
+        assert len(answers) == 1 and len(answers[0]) >= 2      # once, with page images
+    vlm = ScriptedVLM({}, answer="Answer: Not answerable\nPages: none")
+    row = run_agent(Q, DocAgent(store, vlm, TextIndex.build(store, HashEmbedder()), None, image_fallback=True))
+    assert row["prediction"] == UNANSWERABLE and row["verdict"] == "no_evidence"
 
 
 def test_verifier_triggers_a_second_round(store):  # noqa: F811

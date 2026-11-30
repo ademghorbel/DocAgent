@@ -60,6 +60,8 @@ Fault codes of the {devices} (code: name: causes):
 
 Which of these codes could this symptom be? Reply with up to 3 codes, most likely first, separated
 by commas, and nothing else. If none fits, reply NONE."""
+_ASKS_HOW_TO = re.compile(r"\bhow (?:do|can|should) (?:i|we|you)\b|\bhow to\b|\bshould (?:i|the technician) "
+                          r"(?:do|check)\b", re.I)
 _ASKS_HOW_TO_CLEAR = re.compile(r"\b(clear|reset|acknowledg|get rid of|remove)\w*", re.I)
 
 
@@ -104,7 +106,7 @@ class Demo:
             except Exception as e:     # optional: the agent works without it
                 print("No reranker:", e, flush=True)
         self.agent = DocAgent(self.store, self.vlm, self.text_index, self.vindex, compare_devices=True,
-                              reranker=reranker)
+                              reranker=reranker, image_fallback=False)   # the demo refuses, it does not guess
         self.catalog = Catalog()
         fixed = self.catalog.reground(self.store)   # rows built before grounding: drop invented causes
         if fixed:
@@ -233,7 +235,7 @@ class Demo:
             with self.gpu:
                 self.vindex.queries[qid] = self.colqwen.embed_queries([text])[0].astype("float32")
         q = Question(qid=qid, collection=COLLECTION, question=text, answer="",
-                     answer_format="Open", doc_ids=doc_ids)
+                     answer_format="HowTo" if _ASKS_HOW_TO.search(text) else "Open", doc_ids=doc_ids)
         try:
             s = self.agent.run(q, first_pages=first_pages)
         finally:

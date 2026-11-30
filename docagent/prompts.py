@@ -18,6 +18,10 @@ FORMAT_HINT = {
     "Str": "Give a short answer: a value, a name or a short phrase.",
     "None": "Give a short answer.",
     "Open": "Answer in 1 to 4 sentences.",
+    # Demo only, for "how do I ..." questions
+    "HowTo": ("Give the complete procedure as numbered steps: include the menu path or parameter name, the "
+              "value range and factory setting, and every check or step the pages list. Use only steps "
+              "printed on the pages."),
 }
 
 ANSWER_TEMPLATE = """Question: {question}

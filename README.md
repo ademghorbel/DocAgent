@@ -2,7 +2,7 @@
 
 When a machine raises an alert, DocAgent reads the equipment's manuals (text, tables and diagrams) and returns a sourced diagnosis with links to the exact pages. It runs on-premise with open-weight models and is benchmarked against standard RAG baselines.
 
-**Status: in progress. Benchmark of v1/v2 complete (4-week build, Oct–Nov 2026); v3 improvements and demo tests ongoing.** Three baselines (text RAG, direct VLM, ColQwen page-image RAG) and two versions of the agent are run on all 184 questions. DocAgent has the best overall accuracy (61.4%, against 59.2% for the best baseline), with a clear lead on single-document questions and a clear deficit on whole-corpus search. A Gradio demo answers alerts and questions across all the manuals, with a fault catalog built from them.
+**Status: in progress. Benchmark of v1 to v3 complete (Oct to Nov 2026); v4 written, not yet run.** Three baselines (text RAG, direct VLM, ColQwen page-image RAG) and the agent are run on all 184 questions. The best agent variant (v3 without neighbouring pages) reaches 62.0%, against 59.2% for the best baseline, a lead within noise. A Gradio demo answers alerts and questions across all the manuals, with a fault catalog built from them.
 
 ## Results (184 questions)
 
@@ -12,9 +12,12 @@ Same answering model for every system: Qwen2.5-VL-7B in 4-bit, on a free Kaggle 
 |---|---|---|---|---|---|---|---|---|---|
 | B1: Text RAG | 56.0 | 56.9 | 56.5 | 35.8 | **52.5** | **95.7** | 0.55 | 0.48 | 8.0 |
 | B2: Direct VLM | 25.0* | 22.4 | 0.0 | 5.0 | 13.2 | 73.9 | – | 0.14 | 13.6 |
-| B3: ColQwen RAG | 59.2 | **59.5** | **58.7** | **47.2** | 51.2 | 65.2 | **0.68** | 0.52 | 15.9 |
+| B3: ColQwen RAG | 59.2 | 59.5 | **58.7** | **47.2** | 51.2 | 65.2 | **0.68** | 0.52 | 15.9 |
 | DocAgent v1 | 60.9 | 57.8 | 52.2 | 45.3 | 42.5 | 91.3 | 0.65 | 0.51 | 37.2 |
-| DocAgent v2 | **61.4** | 58.6 | 45.7 | 45.3 | 43.8 | 91.3 | 0.66 | **0.53** | 50.0 |
+| DocAgent v2 | 61.4 | 58.6 | 45.7 | 45.3 | 43.8 | 91.3 | 0.66 | **0.53** | 50.0 |
+| DocAgent v3 | 59.2 | 59.5 | 45.7 | 43.4 | 43.8 | 91.3 | **0.68** | 0.50 | 47.0 |
+| DocAgent v3, no neighbouring pages | **62.0** | **62.1** | 50.0 | **47.2** | 47.5 | 91.3 | **0.68** | 0.50 | 42.5 |
+| DocAgent v3, no reranker | 56.5 | 55.2 | 43.5 | 41.5 | 40.0 | 91.3 | 0.66 | 0.47 | 47.4 |
 
 Accuracy in %. \*B2 only answers the 124 single-document questions and sees only the first 4 pages. Full table with counts: [`results/baselines/summary.md`](results/baselines/summary.md); breakdown: [`analysis.md`](results/baselines/analysis.md).
 
@@ -27,6 +30,9 @@ Per question set:
 | B3: ColQwen RAG | 42.9 | **71.7** | 81.8 |
 | DocAgent v1 | 50.5 | 60.0 | **90.9** |
 | DocAgent v2 | **51.6** | 61.7 | 87.9 |
+| DocAgent v3 | 44.0 | 68.3 | 84.8 |
+| DocAgent v3, no neighbouring pages | 47.3 | 70.0 | 87.9 |
+| DocAgent v3, no reranker | 45.1 | 60.0 | 81.8 |
 
 **What the numbers say** ([`analysis.md`](results/baselines/analysis.md))
 
@@ -34,9 +40,11 @@ Per question set:
 - **Reading, not finding, is the bottleneck.** When B3 does retrieve a gold page it is right only 61% of the time.
 - **Text and images fail on different questions.** B1 or B3 is right on 74% of questions, each alone on 56 to 59%.
 - **B3 often fails to say "Not answerable"** (15 of 23 unanswerable questions, against 22 for B1). Seeing plausible-looking pages, it answers anyway. B1 has the opposite problem: 25 false refusals on answerable questions.
-- **DocAgent wins where one document has to be read closely.** On MMLongBench it is 8 to 9 points ahead of B3 (51.6 vs 42.9), and it gets about 9 in 10 of the own drive-manual questions right. It also keeps B1's caution (21 of 23 unanswerable questions refused) without B1's weak figure reading.
-- **DocAgent loses on whole-corpus search.** On ViDoRe (27 manuals, 5,240 pages) it is 10 points behind B3 (61.7 vs 71.7). Over all sets its hit rate equals B3's (84%), which points at reading and refusing rather than finding: it refuses 22 answerable questions against 12 for B3. Not yet checked per set.
-- **The overall lead is small.** 61.4 against 59.2 is 4 questions out of 184, within noise. The per-set differences above are the real result.
+- **DocAgent (v1, v2) wins where one document has to be read closely.** On MMLongBench it is 8 to 9 points ahead of B3 (51.6 vs 42.9), and it gets about 9 in 10 of the own drive-manual questions right. It also keeps B1's caution (21 of 23 unanswerable questions refused) without B1's weak figure reading.
+- **DocAgent v2 loses on whole-corpus search.** On ViDoRe (27 manuals, 5,240 pages) it is 10 points behind B3 (61.7 vs 71.7). Over all sets its hit rate equals B3's (84%), which points at reading and refusing rather than finding: it refuses 22 answerable questions against 12 for B3. Not yet checked per set.
+- **The overall lead is small.** v2 (61.4) and the best v3 (62.0) are 4 and 5 questions ahead of B3 out of 184, within noise.
+- **v3: neighbouring pages hurt** (5 questions lost, none gained), so they are now off. **The reranker probably helps** (11 gained, 6 lost, most of the gain on ViDoRe), but that could still be noise. Without neighbours, v3 nearly closes the ViDoRe gap (70.0 vs 71.7) and gives back 4 points of v2's MMLongBench lead (9 lost, 5 gained).
+- **v3 gives up too early.** With no useful notes it replied "Not answerable" without looking at a page: 41 of 184 questions, of which 15 are truly unanswerable (all right) and 26 answerable (all wrong; a gold page had been retrieved for 17, and B3 answers 9). This covers 8 of the 19 answers lost against v2, whose junk notes ("Not answerable") kept it from stopping.
 - **v2 did not fix multi-page questions.** Showing the top pages together and doubling ColQwen's weight moved multi-page from 42.5 to 43.8, still behind both RAG baselines (51 to 53). v2 cut false refusals from 30 to 22 but lost 3 table questions, and costs 13 s more per question. v1 and v2 agree on most questions (8 gained, 7 lost).
 - **Counting across pages is the hardest case** ("how many figures in pages 3 to 10"), for every system.
 
@@ -74,24 +82,27 @@ retrieve ──> read ──> answer ──> verify ──> done
 
 Every answer keeps a trace (pages read, notes, verifier decision) for the demo and for error analysis.
 
-### v3 (in progress, not yet run on GPU)
+### v3 and v4
 
-v2 still trails B3 on multi-page questions (43.8 vs 51.2) and on whole-corpus search (ViDoRe, 61.7 vs 71.7). v3 targets both:
+v2 trails B3 on multi-page questions (43.8 vs 51.2) and on whole-corpus search (ViDoRe, 61.7 vs 71.7). v3 targets both (results above):
 
 - **Reranker:** a cross-encoder (`BAAI/bge-reranker-v2-m3`) re-scores the top 20 fused pages from their text, reading question and page together. Its order is fused with the original ranking, so a page only the image search found is not dropped.
-- **Neighbouring pages:** when a page gives useful facts, the pages just before and after it are read too (up to 2 per round), since tables and procedures often continue on the next page.
+- **Neighbouring pages:** when a page gives useful facts, the pages just before and after it are read too (up to 2 per round), since tables and procedures often continue on the next page. This lowered accuracy and is off by default since v4.
+
+**v4 (written, not yet run on GPU):** when no page gave notes after the last round, answer from the top page images, as B3 does, instead of replying "Not answerable". The demo keeps refusing in that case.
 
 Every part has a switch, so an **ablation** run measures what each one brings:
 
 | Run | Switch |
 |---|---|
-| full v3 | (defaults) |
+| full v4 | (defaults) |
 | no reranker | `DOCAGENT_RERANK=""` |
-| no neighbouring pages | `DOCAGENT_NEIGHBOURS=0` |
+| with neighbouring pages (v3 default) | `DOCAGENT_NEIGHBOURS=2` |
+| no answer from images without notes | `DOCAGENT_IMAGE_FALLBACK=0` |
 | no verifier (one pass) | `DOCAGENT_VERIFY=0` |
 | no ColQwen (text retrieval only) | `DOCAGENT_VISUAL_WEIGHT=0` |
 
-Give each ablation its own name in the results, e.g. `DOCAGENT_SYSTEM_NAME=DA_v3_no_rerank`.
+Give each ablation its own name in the results, e.g. `DOCAGENT_SYSTEM_NAME=DA_v4_no_verify`.
 
 ## Systems
 
@@ -100,7 +111,7 @@ Give each ablation its own name in the results, e.g. `DOCAGENT_SYSTEM_NAME=DA_v3
 | B1: Text RAG | Page text → bge embeddings + FAISS → top-k chunks → VLM | ✅ week 1 |
 | B2: Direct VLM | First 4 page images → VLM, no retrieval (8 does not fit on a 16 GB T4) | ✅ week 1 |
 | B3: Multimodal RAG | ColQwen2 late-interaction page retrieval → top 4 page images → VLM | ✅ week 2 |
-| DocAgent | Fused retrieval → page-by-page reading → answer → verifier, with one follow-up search | ✅ week 3, v1 and v2 run |
+| DocAgent | Fused retrieval → page-by-page reading → answer → verifier, with one follow-up search | ✅ week 3, v1 to v3 run |
 
 The same VLM (Qwen2.5-VL-7B, 4-bit) answers for every system, so differences come from retrieval and the agent, not the model.
 

@@ -67,7 +67,7 @@ def main():
     done = {(r["system"], r["qid"]) for r in read_jsonl(pred_path)} if pred_path.exists() else set()
 
     from docagent.baselines import run_b1, run_b2, run_b3
-    da_name, reranker = "DA_agent_v3", None
+    da_name, reranker = "DA_agent_v4", None
     if "DA" in args.systems:
         from docagent.agent import SYSTEM_NAME as da_name, DocAgent, run_agent
         if CFG.rerank_model:
