@@ -299,6 +299,15 @@ class Demo:
                 f"{len(self.catalog) - before} fault codes in the catalog. You can ask about it now.")
 
 
+def look(where: str) -> dict:
+    """css, head and theme: Gradio 6 takes them in launch(), Gradio 5 in Blocks()."""
+    import gradio as gr
+
+    import ui_theme as theme
+    place = "launch" if int(gr.__version__.split(".")[0]) >= 6 else "blocks"
+    return dict(css=theme.CSS, head=theme.HEAD, theme=gr.themes.Base()) if where == place else {}
+
+
 def build_ui(demo: Demo):
     import gradio as gr
 
@@ -338,7 +347,7 @@ def build_ui(demo: Demo):
     alerts = demo.alerts()
     first = next((v for _, v in alerts if v == f"{ATV320}|OCF"), alerts[0][1])
 
-    with gr.Blocks(title="DocAgent") as ui:
+    with gr.Blocks(title="DocAgent", **look("blocks")) as ui:
         gr.HTML(theme.top(len(demo.docs())))
         with gr.Tab("Diagnose"):
             gr.HTML(theme.HERO)
@@ -406,11 +415,8 @@ def main():
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--no-catalog-build", action="store_true", help="don't build missing catalog rows at launch")
     args = ap.parse_args()
-    import gradio as gr
-
-    import ui_theme as theme
     ui = build_ui(Demo(build_catalog=not args.no_catalog_build))
-    ui.queue().launch(share=args.share, server_port=args.port, css=theme.CSS, head=theme.HEAD, theme=gr.themes.Base())
+    ui.queue().launch(share=args.share, server_port=args.port, **look("launch"))
 
 
 if __name__ == "__main__":

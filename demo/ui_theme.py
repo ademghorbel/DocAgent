@@ -152,7 +152,7 @@ def top(n_manuals: int) -> str:
 
 HERO = ('<div class="hero"><span class="chip-eyebrow">reads the page, then checks itself</span>'
         '<div class="h1">Every fault, answered<br>from the <span class="grad">page.</span></div></div>')
-ALARM = '<div class="txt"><span class="dot"></span><b>Simulated alert</b></div>'
+ALARM = '<div class="txt"><span class="dot"></span><b>Test alert</b></div>'
 IDLE = '<div class="step" style="text-align:center">ask a question, or pick an alert and press Diagnose</div>'
 BUSY = ('<div class="status"><i></i></div><div class="step">searching the manuals and reading pages...</div>'
         '<div class="ans"><div class="skel" style="width:30%"></div><div class="skel" style="width:75%;height:20px"></div>'
