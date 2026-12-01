@@ -18,11 +18,13 @@ import re
 import shutil
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _p in (ROOT, ROOT / "demo"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from PIL import Image  # noqa: E402
 
@@ -41,12 +43,12 @@ FALLBACK_ALERTS = [("OCF", "overcurrent"), ("OHF", "drive overheat"), ("OLF", "m
                    ("PHF", "input phase loss"), ("SCF1", "motor short circuit")]
 QUESTION = ("Machine alert: the {device} stopped and shows the fault code {code}. What does this fault "
             "mean, what are the probable causes, and what should the technician check or do to clear it?")
-EXAMPLES = [
-    "The ATV320 trips every time the motor accelerates. What should I check?",
-    "ABB ACS580 shows fault 2310. What does it mean and how do I fix it?",
-    "How do I set the acceleration ramp time on the ATV320?",
-    "Which temperature sensor is more accurate around 100 °C, the TMP117 or the LM35?",
-    "What does ISA-18.2 say about alarm flooding?",
+EXAMPLES = [   # (chip label, question)
+    ("ATV320 trips on acceleration", "The ATV320 trips every time the motor accelerates. What should I check?"),
+    ("ABB fault 2310", "ABB ACS580 shows fault 2310. What does it mean and how do I fix it?"),
+    ("Set the ATV320 ramp", "How do I set the acceleration ramp time on the ATV320?"),
+    ("TMP117 or LM35?", "Which temperature sensor is more accurate around 100 °C, the TMP117 or the LM35?"),
+    ("Alarm flooding", "What does ISA-18.2 say about alarm flooding?"),
 ]
 # A catalog row that points elsewhere ("see the remarks below") is not a full answer by itself.
 _POINTS_ELSEWHERE = re.compile(r"\b(remarks?|below|see (?:the )?(?:note|page|section|chapter)|refer to)\b", re.I)
@@ -174,7 +176,7 @@ class Demo:
         report = ("### From the fault catalog (exact code match)\n\n" + "\n\n".join(parts)
                   + f"\n\n*Instant, no model call. Searched: {where}. Untick \"Fault catalog first\" "
                     "to have the agent read the pages instead.*")
-        keys = [(x.doc_id, p) for x in hits for p in x.pages[:1]]
+        keys = [(x.doc_id, p) for x in hits for p in x.pages[:3 if len(hits) == 1 else 1]]
         trace = f"routed to: {where}\ncatalog: " + ", ".join(f"{x.device} {x.code}" for x in hits)
         return report, self._pages(keys), trace
 
@@ -300,7 +302,9 @@ class Demo:
 def build_ui(demo: Demo):
     import gradio as gr
 
-    scope_choices = lambda: [("Auto: the device named in the question", AUTO), ("All manuals", ALL)] + demo.docs()  # noqa: E731
+    import ui_theme as theme
+
+    scope_choices = lambda: [("Auto (device named)", AUTO), ("All manuals", ALL)] + demo.docs()  # noqa: E731
 
     def from_alert(value):
         if not value:
@@ -309,7 +313,17 @@ def build_ui(demo: Demo):
         return QUESTION.format(device=device_name(doc), code=code), doc
 
     def run(text, choice, use_catalog):
-        return demo.ask(text, choice, use_catalog)
+        """Shows the busy card, then the answer. The page column only appears with a cited page."""
+        if not text.strip():
+            yield gr.update(value=theme.IDLE, visible=True), gr.update(visible=False), [], gr.update(visible=False), ""
+            return
+        yield gr.update(value=theme.BUSY, visible=True), gr.update(visible=False), [], gr.update(visible=False), ""
+        try:
+            report, shots, trace = demo.ask(text, choice, use_catalog)
+        except Exception as e:  # noqa: BLE001  show it: a blank 'Error' toast hides the cause
+            traceback.print_exc()
+            report, shots, trace = f"### Something broke\n\n`{type(e).__name__}: {e}`", [], traceback.format_exc()
+        yield gr.update(visible=False), gr.update(value=report, visible=True), shots, gr.update(visible=bool(shots)), trace
 
     def upload(file, progress=gr.Progress()):
         if not file:
@@ -321,49 +335,68 @@ def build_ui(demo: Demo):
     def refresh(filter_text):
         return demo.status, gr.update(choices=demo.alerts()), demo.table(filter_text)
 
-    with gr.Blocks(title="DocAgent") as ui:
-        gr.Markdown("# DocAgent\nAsk about any loaded manual, or pick a machine alert. Exact fault codes "
-                    "come straight from the fault catalog; everything else is read from the pages by "
-                    "the agent. Every answer shows the pages it comes from.")
-        status = gr.Markdown(demo.status)
-        with gr.Tab("Ask"):
-            with gr.Row():
-                with gr.Column(scale=2):
-                    alert = gr.Dropdown(demo.alerts(), value=None, label="Simulated alert (optional)",
-                                        filterable=True)
-                    text = gr.Textbox(lines=4, label="Question", placeholder="Ask anything about the manuals")
-                    gr.Examples(EXAMPLES, inputs=text)
-                    with gr.Row():
-                        scope = gr.Dropdown(scope_choices(), value=AUTO, label="Search in")
-                        use_catalog = gr.Checkbox(True, label="Fault catalog first")
-                    go = gr.Button("Ask", variant="primary")
-                    trace = gr.Textbox(label="Trace (routing, pages read, notes, verifier)", lines=10)
-                with gr.Column(scale=3):
-                    report = gr.Markdown()
-                    # contain: the whole page fits, heading included
-                    pages = gr.Gallery(label="Source pages", columns=2, height=720, object_fit="contain")
-        with gr.Tab("Fault catalog"):
-            find = gr.Textbox(label="Filter (device, code or any word)", placeholder="e.g. ATV320 overcurrent")
-            table = gr.Dataframe(demo.table(), headers=["Device", "Code", "Name", "Probable causes",
-                                                        "What to do", "Clearing", "Pages"],
-                                 wrap=True, interactive=False)
-            again = gr.Button("Refresh")
-        with gr.Tab("Add a manual"):
-            gr.Markdown("Upload a PDF manual. It is rendered, indexed and its fault pages are read into the "
-                        "catalog (a few minutes for a long manual). Name the file after the device, e.g. "
-                        "`danfoss_fc302_programming.pdf`, so questions naming the device find it.")
-            pdf = gr.File(file_types=[".pdf"], label="Manual (PDF)")
-            add = gr.Button("Add manual", variant="primary")
-            added = gr.Markdown()
+    alerts = demo.alerts()
+    first = next((v for _, v in alerts if v == f"{ATV320}|OCF"), alerts[0][1])
 
+    with gr.Blocks(title="DocAgent") as ui:
+        gr.HTML(theme.top(len(demo.docs())))
+        with gr.Tab("Diagnose"):
+            gr.HTML(theme.HERO)
+            with gr.Row(elem_classes="alarm"):
+                gr.HTML(theme.ALARM)
+                alert = gr.Dropdown(alerts, value=first, show_label=False, label="Simulated alert",
+                                    filterable=True, container=False, scale=5)
+                diagnose = gr.Button("Diagnose", elem_classes="key", scale=0, min_width=130)
+            with gr.Row(elem_classes="cmd"):
+                text = gr.Textbox(show_label=False, label="Question", container=False, scale=6, max_lines=4,
+                                  placeholder="Ask about a fault, a part or a procedure")
+                scope = gr.Dropdown(scope_choices(), value=AUTO, show_label=False, label="Search in",
+                                    container=False, scale=2, min_width=180)
+                go = gr.Button("Ask ↵", elem_classes="key", scale=0, min_width=90)
+            with gr.Row(elem_classes="tries"):
+                chips = [gr.Button(label, elem_classes="chip", size="sm", scale=0) for label, _ in EXAMPLES]
+            use_catalog = gr.Checkbox(True, label="Fault catalog first (instant for exact codes)",
+                                      elem_classes="opt", container=False)
+            with gr.Row(equal_height=False):
+                with gr.Column(scale=3):
+                    busy = gr.HTML(theme.IDLE)
+                    report = gr.Markdown(elem_classes="ans", visible=False)
+                    with gr.Accordion("How it found this", open=False, elem_classes="trace"):
+                        trace = gr.Textbox(show_label=False, label="Trace", lines=8, container=False)
+                with gr.Column(scale=2, visible=False) as page_col:
+                    # contain: the whole page fits, heading included
+                    pages = gr.Gallery(show_label=False, label="Source pages", columns=1, height=720,
+                                       object_fit="contain", elem_classes="shots")
+        with gr.Tab("Fault catalog"):
+            with gr.Column(elem_classes="glass"):
+                find = gr.Textbox(label="Filter (device, code or any word)", placeholder="e.g. ATV320 overcurrent")
+                table = gr.Dataframe(demo.table(), headers=["Device", "Code", "Name", "Probable causes",
+                                                            "What to do", "Clearing", "Pages"],
+                                     wrap=True, interactive=False, elem_classes="cat",
+                                     column_widths=["100px", "75px", "150px", "205px", "225px", "180px", "75px"])
+                again = gr.Button("Refresh", elem_classes="key")
+        with gr.Tab("Add a manual"):
+            with gr.Column(elem_classes="glass"):
+                gr.Markdown("Upload a PDF manual. It is rendered, indexed and its fault pages are read into the "
+                            "catalog (a few minutes for a long manual). Name the file after the device, e.g. "
+                            "`danfoss_fc302_programming.pdf`, so questions naming the device find it.")
+                pdf = gr.File(file_types=[".pdf"], label="Manual (PDF)")
+                add = gr.Button("Add manual", elem_classes="key")
+                added = gr.Markdown()
+        status = gr.Markdown(demo.status, elem_classes="statusline")
+
+        inputs, outs = [text, scope, use_catalog], [busy, report, pages, page_col, trace]
+        go.click(run, inputs, outs)
+        text.submit(run, inputs, outs)
         alert.change(from_alert, alert, [text, scope])
-        go.click(run, [text, scope, use_catalog], [report, pages, trace])
-        text.submit(run, [text, scope, use_catalog], [report, pages, trace])
+        # from the alert itself: the text box may not have caught up with the dropdown yet
+        diagnose.click(from_alert, alert, [text, scope]).then(run, inputs, outs)
+        for chip, (_, q) in zip(chips, EXAMPLES):
+            chip.click(lambda q=q: (q, AUTO), None, [text, scope]).then(run, inputs, outs)
         find.change(demo.table, find, table)
         again.click(refresh, find, [status, alert, table])
         add.click(upload, pdf, [added, scope, table])
-        if hasattr(gr, "Timer"):   # live catalog progress (Gradio 4.40+)
-            gr.Timer(10).tick(lambda: demo.status, None, status)
+        gr.Timer(10).tick(lambda: demo.status, None, status)   # live catalog progress
     return ui
 
 
@@ -373,7 +406,11 @@ def main():
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--no-catalog-build", action="store_true", help="don't build missing catalog rows at launch")
     args = ap.parse_args()
-    build_ui(Demo(build_catalog=not args.no_catalog_build)).queue().launch(share=args.share, server_port=args.port)
+    import gradio as gr
+
+    import ui_theme as theme
+    ui = build_ui(Demo(build_catalog=not args.no_catalog_build))
+    ui.queue().launch(share=args.share, server_port=args.port, css=theme.CSS, head=theme.HEAD, theme=gr.themes.Base())
 
 
 if __name__ == "__main__":

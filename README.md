@@ -1,3 +1,5 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="demo/logo.png"><img src="demo/logo_color.png" alt="DocAgent" height="48"></picture>
+
 # DocAgent: agentic multimodal RAG for technical documents
 
 When a machine raises an alert, DocAgent reads the equipment's manuals (text, tables and diagrams) and returns a sourced diagnosis with links to the exact pages. It runs on-premise with open-weight models and is benchmarked against standard RAG baselines.
