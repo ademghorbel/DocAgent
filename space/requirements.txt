@@ -1,0 +1,9 @@
+transformers==4.57.6
+accelerate>=1.0
+sentence-transformers==5.1.2
+faiss-cpu
+pymupdf
+pillow
+numpy<2.4
+langgraph>=0.6
+torchvision

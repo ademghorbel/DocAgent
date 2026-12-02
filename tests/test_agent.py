@@ -198,3 +198,14 @@ def test_verifier_off_answers_in_one_pass(store):  # noqa: F811
                      neighbours=0, verify=False)
     row = run_agent(Q, agent)
     assert row["rounds"] == 1 and "verify" not in [c[0] for c in vlm.calls] and row["verdict"] == "unverified"
+
+
+def test_unprinted_terms_catch_invented_menu_names_and_values():
+    from docagent.agent import unprinted_terms
+    page = ("[Settings] SET- parameters. Access: DRI CONF FULL SET. [Acceleration] ACC 0.00 to 6,000 s 3.0 s "
+            "Acceleration ramp time")
+    answer = ("1. Go to [Drive menu] -> [Ramp switching] -> [Acceleration] ACC.\n"
+              "2. Set it between 0.00 and 6,000 s (factory 3.0 s), at most 7.5 s.")
+    assert unprinted_terms(answer, [page]) == ["[Drive menu]", "[Ramp switching]", "7.5"]
+    assert unprinted_terms("Set [Acceleration] to 3.0 s [atv.pdf p.104]", [page]) == []
+    assert unprinted_terms("anything 42", [""]) == []          # scanned page: can't check

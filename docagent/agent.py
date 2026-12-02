@@ -109,6 +109,7 @@ class AgentState(TypedDict, total=False):
     answer: str
     cited: list[tuple[str, int]]
     verdict: str                       # supported | missing | no_evidence | from_images
+    unprinted: list[str]               # names and numbers of the answer that the pages don't print
     raw: str
     trace: list[str]                   # one line per step, for the demo and error analysis
     latency_s: float
@@ -131,6 +132,31 @@ _NOTHING = re.compile(r"\W*(none|not answerable|n/?a)\W*|\W*(the|this) page does
                       re.I | re.S)
 
 
+_BRACKET = re.compile(r"\[([^\[\]\n]{2,60})\]")
+_NUMBER = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)*(?![\w])")
+_STEP = re.compile(r"^\s*\d+[.)]\s", re.M)
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("-\n", "")).lower()
+
+
+def unprinted_terms(answer: str, page_texts: list[str]) -> list[str]:
+    """Bracketed names ([Acceleration], [Ramp switching]) and numbers in the answer that none of the
+    page texts prints. The verifier model checks the answer against the reader's notes, so an invented
+    menu path or value that the notes repeat gets through; this checks against the pages themselves."""
+    pages = _flat(" ".join(page_texts))
+    if not pages.strip():
+        return []                                   # scanned pages: nothing to check against
+    numbers = {n.replace(",", "") for n in _NUMBER.findall(pages)}
+    missing = [f"[{t}]" for t in _BRACKET.findall(answer)
+               if ".pdf" not in t and _flat(t).strip() not in pages]
+    body = _STEP.sub(" ", answer)                   # "1. ", "2) " are step numbers, not values
+    body = _BRACKET.sub(" ", body)
+    missing += [n for n in _NUMBER.findall(body) if n.replace(",", "") not in numbers]
+    return list(dict.fromkeys(missing))
+
+
 def _is_none(note: str) -> bool:
     # ponytail: a hedge that still quotes numbers ("does not give 100 °C, but ±0.15 °C to 70 °C") is a fact
     note = note.strip()
@@ -142,7 +168,7 @@ class DocAgent:
                  pages_per_round: int = PAGES_PER_ROUND, max_rounds: int = MAX_ROUNDS, depth: int = 20,
                  answer_images: int = ANSWER_IMAGES, visual_weight: float = VISUAL_WEIGHT,
                  compare_devices: bool = False, reranker=None, neighbours: int = NEIGHBOURS,
-                 verify: bool = VERIFY, image_fallback: bool = IMAGE_FALLBACK):
+                 verify: bool = VERIFY, image_fallback: bool = IMAGE_FALLBACK, term_check: bool = False):
         if text_index is None and visual_index is None:
             raise ValueError("DocAgent needs at least one retriever")
         self.store, self.vlm = store, vlm
@@ -152,6 +178,7 @@ class DocAgent:
         self.compare_devices = compare_devices
         self.reranker, self.neighbours, self.verify_on = reranker, neighbours, verify
         self.image_fallback = image_fallback
+        self.term_check = term_check   # demo only: the benchmark keeps the v4 verifier
         self.graph = self._build_graph()
 
     # ---------- helpers ----------
@@ -299,6 +326,13 @@ class DocAgent:
             state.update(verdict="missing", follow_up=lines[0][:200] if lines else "")
         else:
             state["verdict"] = "supported"
+        if self.term_check:
+            pages = state.get("cited") or state["read"]
+            unprinted = unprinted_terms(state["answer"], [(p.text or "") for k in pages if (p := self.store.get(*k))])
+            state["unprinted"] = unprinted
+            if unprinted and state["verdict"] == "supported":
+                state.update(verdict="missing", follow_up=" ".join(unprinted)[:200])
+                state["trace"].append(f"not printed on the cited pages: {', '.join(unprinted)}")
         state["trace"].append(f"verify: {state['verdict']}" + (f" -> search '{state['follow_up']}'"
                                                                 if state["verdict"] == "missing" else ""))
         return state

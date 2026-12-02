@@ -56,10 +56,17 @@ class Fault:
     remedy: str = ""
     pages: list[int] = field(default_factory=list)   # best page (the fault-tracing entry) first
     clearing: str = ""
+    parent: str = ""   # the fault (or instruction) this code belongs to: auxiliary code 0012 of 64A6 and
+                       # 0012 of FF61 are different faults
+    exact: bool = False   # copied from the manual's table, not written by the VLM: never re-checked
 
     @property
-    def key(self) -> tuple[str, str]:
-        return (self.doc_id, self.code.upper())
+    def key(self) -> tuple[str, str, str]:
+        return (self.doc_id, self.parent.upper(), self.code.upper())
+
+    @property
+    def label(self) -> str:
+        return f"{self.parent}/{self.code}" if self.parent else self.code
 
 
 # ---------- devices ----------
@@ -191,18 +198,24 @@ def ground(row: Fault, page_text: str) -> Fault:
     return row
 
 
+def printed(code: str, page_text: str) -> bool:
+    """The page prints this code (the VLM invented some). Scanned pages can't be checked."""
+    return (not page_text.strip()
+            or re.search(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", page_text, re.I) is not None)
+
+
 def _weight(r: Fault) -> int:
     return len(r.causes) + len(r.remedy) + len(r.clearing)
 
 
 def merge(rows: list[Fault]) -> list[Fault]:
-    """One row per (manual, code): longest text per field, all pages kept.
+    """One row per (manual, parent, code): longest text per field, all pages kept.
 
     A code often shows up on several pages (a parameter table that names it, then its entry in the
     fault-tracing chapter). The page that gave the most causes/remedy text comes first: that is the
     page shown as the source."""
-    merged: dict[tuple[str, str], Fault] = {}
-    best: dict[tuple[str, str], tuple[int, int]] = {}
+    merged: dict[tuple[str, str, str], Fault] = {}
+    best: dict[tuple[str, str, str], tuple[int, int]] = {}
     for r in rows:
         m = merged.get(r.key)
         if m is None:
@@ -246,7 +259,7 @@ class Catalog:
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("w", encoding="utf-8") as f:
-                for x in sorted(self.faults, key=lambda x: (x.doc_id, x.code)):
+                for x in sorted(self.faults, key=lambda x: (x.doc_id, x.parent, x.code)):
                     f.write(json.dumps(asdict(x), ensure_ascii=False) + "\n")
             self.path.with_name("done.json").write_text(json.dumps(sorted(self.done)))
 
@@ -261,9 +274,11 @@ class Catalog:
         changed = 0
         with self._lock:
             n = len(self.faults)
-            self.faults = [x for x in self.faults if not _FIGURE_ID.match(x.code)]
+            self.faults = [x for x in self.faults if x.exact or not _FIGURE_ID.match(x.code)]
             changed += n - len(self.faults)
             for x in self.faults:
+                if x.exact:
+                    continue
                 texts = {p: (store.get(x.doc_id, p).text or "") for p in x.pages if store.get(x.doc_id, p)}
                 if not texts:
                     continue
@@ -283,12 +298,21 @@ class Catalog:
 
         Short codes are only trusted when they can't be ordinary text: a pure number needs 3+ digits
         or a word like 'fault' right before it ('line 2' is not fault 2); letters-only codes need 3+.
+
+        A code that belongs to another one (Fault.parent): with the parent named, only that parent's row,
+        before the parent's own. Without it, every row with that code, if the question talks about a
+        fault or error at all ('1000 rpm' is not one).
         """
-        hits = []
+        hits: list[Fault] = []
+        named = {x.key for x in self.faults if x.parent
+                 and re.search(rf"(?<![A-Za-z0-9]){re.escape(x.parent)}(?![A-Za-z0-9])", question, re.I)}
+        about_fault = re.search(r"\b(fault|error|alarm|warning|code|aux|trip)", question, re.I)
         for x in self.faults:
             if doc_ids and x.doc_id not in doc_ids:
                 continue
             c = re.escape(x.code)
+            if x.parent and x.key not in named and not about_fault:
+                continue
             if x.code.isdigit() and len(x.code) < 3:
                 pat = rf"\b(?:fault|alarm|error|warning|code|trip)\s*(?:code\s*)?#?\s*{c}(?![\w.])"
                 flags = re.I
@@ -297,18 +321,20 @@ class Catalog:
             else:
                 # codes with a digit can't be an English word, so case doesn't matter ('scf1');
                 # letter codes match as printed, or typed in capitals ('PHF' for 'phf')
-                pat = rf"(?<![A-Za-z0-9]){c}(?![A-Za-z0-9])"
+                pat = rf"(?<![A-Za-z0-9]){c}(?![A-Za-z0-9])(?!\s*(?:rpm|hz|khz|v|a|ma|kw|ms|s|bar|°)(?![A-Za-z]))"
                 flags = re.I
             m = re.search(pat, question, flags)
             if m and (re.search(r"\d", x.code) or m.group(0) == x.code or m.group(0).isupper()):
                 hits.append(x)
-        return hits
+        if any(x.key in named for x in hits):
+            hits = [x for x in hits if not x.parent or x.key in named]
+        return sorted(hits, key=lambda x: x.key not in named)
 
     def search(self, text: str = "", doc_ids: list[str] | None = None) -> list[Fault]:
         words = text.lower().split()
         return [x for x in self.faults
                 if (not doc_ids or x.doc_id in doc_ids)
-                and all(w in f"{x.device} {x.code} {x.name} {x.causes} {x.remedy} {x.clearing}".lower()
+                and all(w in f"{x.device} {x.parent} {x.code} {x.name} {x.causes} {x.remedy} {x.clearing}".lower()
                         for w in words)]
 
 
@@ -328,8 +354,9 @@ def build(store: PageStore, vlm, catalog: Catalog, doc_ids: list[str] | None = N
             prompt = (f"Text layer of this page:\n{text}\n\n" if text else "") + EXTRACT_PROMPT.format(
                 device=device, text_note=" and its text layer" if text else "")
             g = vlm.generate(prompt, images=[(page_label(doc, pno), Image.open(store.image_path(page)))],
-                             max_new_tokens=700)
-            found = [ground(r, page.text or "") for r in parse_rows(g.text, device, doc, pno)]
+                             max_new_tokens=1500)   # 700 cut off dense tables: half of the ABB codes were lost
+            found = [ground(r, page.text or "") for r in parse_rows(g.text, device, doc, pno)
+                     if printed(r.code, page.text or "")]
             rows += found
             progress(f"{device} ({n}/{len(todo)}): page {pno} ({i}/{len(pages)}), {len(found)} codes")
         catalog.add(rows, doc)
