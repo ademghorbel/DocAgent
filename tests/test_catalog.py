@@ -248,3 +248,10 @@ def test_symptom_answers_from_the_likely_catalog_rows():
     report, pages, trace = app.Demo._from_catalog(fake, [ocf], "Schneider ATV320", symptom=True)
     assert report.startswith("### Likely faults") and "OCF" in report and "increase ACC" in report
     assert pages == [("atv.pdf", 413)] and "symptom -> likely faults" in trace
+
+
+def test_noise_and_vibration_go_to_the_pages_not_the_fault_list():
+    from demo import app
+    assert not app._SYMPTOM.search("The motor makes too much noise and vibration on the ATV320, what should I check?")
+    assert app._SYMPTOM.search("ATV320 trips when accelerating")
+    assert app._SYMPTOM.search("My ATV320 drive is overheating, what could cause it?")

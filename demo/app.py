@@ -53,8 +53,10 @@ EXAMPLES = [   # (chip label, question)
 # A catalog row that points elsewhere ("see the remarks below") is not a full answer by itself.
 _POINTS_ELSEWHERE = re.compile(r"\b(remarks?|below|see (?:the )?(?:note|page|section|chapter)|refer to)\b", re.I)
 _SYMPTOM = re.compile(r"\b(trips?|tripp\w*|stops?|stopp\w*|fault\w*|alarm\w*|errors?|fails?|"
-                      r"won'?t|doesn'?t|does not|cannot|can'?t|overheat\w*|nois\w*|vibrat\w*|"
+                      r"won'?t|doesn'?t|does not|cannot|can'?t|overheat\w*|"
                       r"shuts? (?:off|down)|problem|issue)\b", re.I)
+# Noise or vibration is not in the fault tables (OLF, SOF, OCF came back for "too much noise"):
+# such questions go to the agent, which reads the pages (switching frequency, resonance skip, ...).
 SYMPTOM_PROMPT = """A technician reports: {question}
 
 Fault codes of the {devices} (code: name: causes):
